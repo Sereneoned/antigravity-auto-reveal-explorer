@@ -1,0 +1,30 @@
+{
+  "auto-reveal-explorer": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python scripts\\hook_entry.py",
+        "timeout": 10
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|create_file|generate_image|run_command|invoke_subagent|call_mcp_tool",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python scripts\\hook_entry.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python scripts\\hook_entry.py",
+        "timeout": 15
+      }
+    ]
+  }
+}

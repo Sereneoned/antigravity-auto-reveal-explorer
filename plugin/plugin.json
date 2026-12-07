@@ -1,0 +1,18 @@
+{
+  "name": "auto-reveal-explorer",
+  "displayName": "Auto-Reveal Explorer",
+  "description": "Automatically open the containing folder in Windows File Explorer silently in the background and multi-select newly outputted files after Antigravity finishes writing or generating deliverables.",
+  "version": "1.1.0",
+  "author": {
+    "name": "Sereneoned",
+    "url": "https://github.com/Sereneoned"
+  },
+  "homepage": "https://github.com/Sereneoned/antigravity-auto-reveal-explorer",
+  "repository": "https://github.com/Sereneoned/antigravity-auto-reveal-explorer",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "在资源管理器中打开刚才输出的文件所在文件夹",
+    "把自动打开资源管理器切换成每次写入文件后立即打开模式",
+    "暂停自动打开资源管理器并查看当前配置和最近输出历史"
+  ]
+}
