@@ -135,6 +135,7 @@ def plan_reveal_targets(
     mf = cfg.get("multi_folder") or {}
     max_folders = max(1, int(mf.get("max_folders_per_turn", 2)))
     strategy = str(mf.get("strategy", "smart_collapse"))
+    collapse_same_project = bool(mf.get("collapse_same_project_subfolders", True))
     max_items = max(1, int(mf.get("max_selected_items_per_folder", 25)))
 
     # 1. Deduplicate files while preserving best source/mtime
@@ -197,26 +198,30 @@ def plan_reveal_targets(
 
     targets.sort(key=lambda t: t.priority, reverse=True)
 
-    if len(targets) <= max_folders:
+    if len(targets) == 1:
         return targets
 
-    if strategy == "open_all":
-        # Safety cap to prevent spawning dozens of Explorer windows
-        return targets[:10]
+    def _try_collapse_common_root(target_list: list[RevealTarget]) -> RevealTarget | None:
+        all_folders = [t.folder for t in target_list]
+        try:
+            common_root = os.path.commonpath(all_folders)
+        except ValueError:
+            return None
+        if not common_root or not _is_meaningful_common_root(
+            common_root, workspace_paths=workspace_paths
+        ):
+            return None
+        # Ensure collapse stays close to the touched folders (at most 2 directory levels up)
+        # so sibling folders like task/src + task/scripts collapse to task/, while distant
+        # sibling projects under a broad folder do not collapse unexpectedly.
+        for f in all_folders:
+            try:
+                rel_parts = Path(os.path.relpath(f, common_root)).parts
+            except ValueError:
+                return None
+            if len(rel_parts) > 3 and len(target_list) <= max_folders:
+                return None
 
-    if strategy == "latest_only":
-        return targets[:1]
-
-    # Default: "smart_collapse"
-    # Try collapsing all touched folders to their common project root if meaningful
-    all_folders = [t.folder for t in targets]
-    try:
-        common_root = os.path.commonpath(all_folders)
-    except ValueError:
-        common_root = ""
-
-    if common_root and _is_meaningful_common_root(common_root, workspace_paths=workspace_paths):
-        # Collect unique direct children of common_root that contain outputs
         child_map: dict[str, str] = {}
         child_prio: dict[str, float] = {}
         for rec in by_file.values():
@@ -238,14 +243,34 @@ def plan_reveal_targets(
             child_map[k]
             for k in sorted(child_map.keys(), key=lambda x: child_prio[x], reverse=True)[:max_items]
         ]
-        return [
-            RevealTarget(
-                folder=common_root,
-                items=ordered_children,
-                priority=targets[0].priority,
-                collapsed=True,
-            )
-        ]
+        return RevealTarget(
+            folder=common_root,
+            items=ordered_children,
+            priority=target_list[0].priority,
+            collapsed=True,
+        )
+
+    # Even when len(targets) <= max_folders (e.g. 2 subfolders like proj/src + proj/scripts),
+    # collapse sibling subfolders of the SAME project into 1 window when enabled.
+    if strategy == "smart_collapse" and collapse_same_project:
+        collapsed_one = _try_collapse_common_root(targets)
+        if collapsed_one is not None:
+            return [collapsed_one]
+
+    if len(targets) <= max_folders:
+        return targets
+
+    if strategy == "open_all":
+        # Safety cap to prevent spawning dozens of Explorer windows
+        return targets[:10]
+
+    if strategy == "latest_only":
+        return targets[:1]
+
+    # Default: "smart_collapse" fallback for > max_folders
+    collapsed_root = _try_collapse_common_root(targets)
+    if collapsed_root is not None:
+        return [collapsed_root]
 
     # Unrelated roots (e.g., Desktop + D:\Exports): open top max_folders groups
     return targets[:max_folders]

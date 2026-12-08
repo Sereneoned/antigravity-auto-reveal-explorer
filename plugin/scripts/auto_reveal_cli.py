@@ -17,15 +17,23 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from config import (  # noqa: E402
     DEFAULT_CONFIG,
     VALID_MODES,
+    VALID_REUSE_POLICIES,
     VALID_STRATEGIES,
     VALID_WINDOW_MODES,
+    VALID_WINDOW_SIZE_MODES,
     get_config_path,
     get_plugin_data_dir,
     load_config,
     save_config,
     set_config_key,
 )
-from explorer_win import get_current_desktop_name, reveal_batch, reveal_target  # noqa: E402
+from explorer_win import (  # noqa: E402
+    get_current_desktop_name,
+    normalize_open_explorer_windows,
+    repair_explorer_default_size,
+    reveal_batch,
+    reveal_target,
+)
 from path_filter import normalize_local_path  # noqa: E402
 from state_store import StateStore  # noqa: E402
 
@@ -61,6 +69,8 @@ def cmd_status(args: argparse.Namespace) -> int:
         "enabled": cfg.get("enabled"),
         "mode": cfg.get("mode"),
         "window_mode": cfg.get("window_mode"),
+        "window_reuse_policy": cfg.get("window_reuse_policy"),
+        "window_size": cfg.get("window_size"),
         "select_files": cfg.get("select_files"),
         "debounce_seconds": cfg.get("debounce_seconds"),
         "scope": cfg.get("scope"),
@@ -110,6 +120,32 @@ def cmd_window_mode(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_reuse_policy(args: argparse.Namespace) -> int:
+    if args.value not in VALID_REUSE_POLICIES:
+        print(
+            f"Invalid window_reuse_policy: {args.value}. Choose from: {', '.join(VALID_REUSE_POLICIES)}",
+            file=sys.stderr,
+        )
+        return 2
+    cfg = set_config_key("window_reuse_policy", args.value)
+    print(f"Window reuse policy updated to '{cfg['window_reuse_policy']}'.")
+    return 0
+
+
+def cmd_repair_explorer_size(args: argparse.Namespace) -> int:
+    cfg = load_config(ensure_exists=True)
+    res = repair_explorer_default_size(cfg.get("window_size") or {})
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
+def cmd_normalize_windows(args: argparse.Namespace) -> int:
+    cfg = load_config(ensure_exists=True)
+    res = normalize_open_explorer_windows(cfg.get("window_size") or {})
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0 if res.get("ok") else 1
+
+
 def cmd_set(args: argparse.Namespace) -> int:
     val = _parse_typed_value(args.value)
     if args.key == "mode" and val not in VALID_MODES:
@@ -118,6 +154,18 @@ def cmd_set(args: argparse.Namespace) -> int:
     if args.key == "window_mode" and val not in VALID_WINDOW_MODES:
         print(
             f"Invalid window_mode: {val}. Choose from: {', '.join(VALID_WINDOW_MODES)}",
+            file=sys.stderr,
+        )
+        return 2
+    if args.key == "window_reuse_policy" and val not in VALID_REUSE_POLICIES:
+        print(
+            f"Invalid window_reuse_policy: {val}. Choose from: {', '.join(VALID_REUSE_POLICIES)}",
+            file=sys.stderr,
+        )
+        return 2
+    if args.key == "window_size.mode" and val not in VALID_WINDOW_SIZE_MODES:
+        print(
+            f"Invalid window_size.mode: {val}. Choose from: {', '.join(VALID_WINDOW_SIZE_MODES)}",
             file=sys.stderr,
         )
         return 2
@@ -144,13 +192,24 @@ def cmd_open(args: argparse.Namespace) -> int:
         print(f"Path not found: {raw}", file=sys.stderr)
         return 1
 
-    cfg = load_config(ensure_exists=True)
+    data_dir = get_plugin_data_dir()
+    cfg = load_config(data_dir=data_dir, ensure_exists=True)
     reuse = bool((cfg.get("multi_folder") or {}).get("reuse_explorer_window", True))
     wmode = args.window_mode or str(cfg.get("window_mode", "background_minimized"))
+    rpol = str(cfg.get("window_reuse_policy", "per_folder"))
+    wsize = cfg.get("window_size") or {}
 
     if os.path.isdir(norm):
         res = reveal_target(
-            norm, [], select_files=False, reuse_window=reuse, window_mode=wmode, dry_run=args.dry_run
+            norm,
+            [],
+            select_files=False,
+            reuse_window=reuse,
+            window_mode=wmode,
+            window_reuse_policy=rpol,
+            window_size_cfg=wsize,
+            data_dir=data_dir,
+            dry_run=args.dry_run,
         )
     else:
         parent = os.path.dirname(norm)
@@ -160,6 +219,9 @@ def cmd_open(args: argparse.Namespace) -> int:
             select_files=not args.folder_only,
             reuse_window=reuse,
             window_mode=wmode,
+            window_reuse_policy=rpol,
+            window_size_cfg=wsize,
+            data_dir=data_dir,
             dry_run=args.dry_run,
         )
     print(json.dumps(res, ensure_ascii=False, indent=2))
@@ -184,11 +246,16 @@ def cmd_open_last(args: argparse.Namespace) -> int:
 
     reuse = bool((cfg.get("multi_folder") or {}).get("reuse_explorer_window", True))
     wmode = args.window_mode or str(cfg.get("window_mode", "background_minimized"))
+    rpol = str(cfg.get("window_reuse_policy", "per_folder"))
+    wsize = cfg.get("window_size") or {}
     results = reveal_batch(
         chosen,
         select_files=bool(cfg.get("select_files", True)),
         reuse_window=reuse,
         window_mode=wmode,
+        window_reuse_policy=rpol,
+        window_size_cfg=wsize,
+        data_dir=data_dir,
         dry_run=args.dry_run,
     )
     print(json.dumps(results, ensure_ascii=False, indent=2))
@@ -246,6 +313,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "enabled": cfg.get("enabled"),
         "mode": cfg.get("mode"),
         "window_mode": cfg.get("window_mode"),
+        "window_reuse_policy": cfg.get("window_reuse_policy"),
+        "window_size": cfg.get("window_size"),
     }
 
     # Validate hooks.json JSON syntax
@@ -303,6 +372,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="background_minimized | background_behind | foreground",
     )
 
+    p_rpol = sub.add_parser("reuse-policy", help="Switch multi-folder window reuse policy")
+    p_rpol.add_argument(
+        "value",
+        choices=VALID_REUSE_POLICIES,
+        help="per_folder | single_window",
+    )
+
+    sub.add_parser("repair-explorer-size", help="Repair Windows Explorer default ShellBag window size")
+    sub.add_parser(
+        "normalize-windows",
+        help="Normalize rcNormalPosition of all currently minimized Explorer windows (Default desktop)",
+    )
+
     p_set = sub.add_parser("set", help="Set any dotted config key (e.g. scope.include_artifacts true)")
     p_set.add_argument("key")
     p_set.add_argument("value")
@@ -344,6 +426,9 @@ def main(argv: list[str] | None = None) -> int:
         "disable": cmd_disable,
         "mode": cmd_mode,
         "window-mode": cmd_window_mode,
+        "reuse-policy": cmd_reuse_policy,
+        "repair-explorer-size": cmd_repair_explorer_size,
+        "normalize-windows": cmd_normalize_windows,
         "set": cmd_set,
         "reset": cmd_reset,
         "open": cmd_open,

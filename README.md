@@ -19,10 +19,11 @@ Users familiar with OpenAI Codex love its convenient **"Open in Explorer"** expe
    - **Solution**: Default **`on_turn_end`** mode hooks `PreInvocation` → `PostToolUse` → `Stop`, batches the entire turn, deduplicates files, and applies **`smart_collapse`** to fold multi-folder outputs into their shared project root (while refusing overly broad roots like `C:\`, `%USERPROFILE%`, or `scratch\`).
 3. **Script-generated deliverables bypass `write_file`**: When Antigravity runs Python/PowerShell via `run_command` to generate `.docx` / `.pdf` / `.png` / `.zip` deliverables, file-write tool hooks never see them.
    - **Solution**: `transcript_scan.py` inspects the tail of the current turn's `transcript.jsonl` **only when mutating/command activity occurred**, extracts `file:///` and Windows paths referenced in the assistant's reply, and verifies `mtime >= turn_started_at` so stale read-only references never false-trigger.
-4. **Foreground popups steal focus and break your flow**: Even a single Explorer popup jumps in front of whatever window you are reading or typing in.
-   - **Solution (v1.1.0 default `window_mode: "background_minimized"`)**:
-     - If the folder is already open in Explorer, updates the multi-selection silently in-place via built-in **`Shell.Application` COM** (`Document.SelectItem` with `SVSI_SELECT | SVSI_DESELECTOTHERS | SVSI_ENSUREVISIBLE`) — **zero flicker, zero activation**.
-     - If not yet open, launches via **`ShellExecuteW(..., SW_SHOWMINNOACTIVE)`** backed by a **10ms Win32 `_SilentExplorerGuard` thread** that counters Windows 11 tabbed Explorer's tendency to pop forward, keeping it neatly parked on the taskbar with every new file pre-highlighted!
+4. **Foreground popups steal focus and Windows 11 ignores `SW_SHOWMINNOACTIVE`**: Even when launching Explorer with `SW_SHOWMINNOACTIVE`, Windows 11's WinUI 3 `DelegateExecute` still flashes the window on screen first — and minimizing it mid-initialization corrupts `WINDOWPLACEMENT.rcNormalPosition`, causing inconsistent/tiny window sizes.
+   - **Solution (v1.2.0 zero-flash `background_minimized` + uniform sizing)**:
+     - If the folder is already open in Explorer, updates the multi-selection silently in-place via built-in **`Shell.Application` COM** (`Document.SelectItem`) — **zero flicker, zero activation**.
+     - If not yet open, installs a kernel-driven Win32 **`SetWinEventHook` (`EVENT_OBJECT_CREATE` + `EVENT_OBJECT_SHOW` + `EVENT_SYSTEM_FOREGROUND`)** before launching, immediately cloaking the new `CabinetWClass` window at `WS_EX_LAYERED (alpha=0)` + `DWMWA_TRANSITIONS_FORCEDISABLED` **before it paints**, letting WinUI 3 finish layout cleanly while invisible, locking in a consistent PerMonitorV2 **`SetWindowPlacement`** size & centered rect at `SW_SHOWMINNOACTIVE`, and restoring opacity only after `IsIconic` is confirmed.
+     - Optional **`window_reuse_policy: "single_window"`** reuses a single dedicated minimized Explorer window via silent `Navigate2` — zero new windows and zero taskbar clutter.
 
 ---
 
@@ -73,6 +74,10 @@ python $cli mode manual                           # Record history only, no auto
 python $cli window-mode background_minimized      # Silent taskbar minimized (default)
 python $cli window-mode background_behind         # Open behind current window
 python $cli window-mode foreground                # Pop to foreground
+python $cli reuse-policy single_window            # Reuse 1 dedicated minimized Explorer window (Navigate2)
+python $cli reuse-policy per_folder               # Keep one uniform-sized window per folder (default)
+python $cli repair-explorer-size                  # Repair Explorer's saved ShellBag default window size
+python $cli normalize-windows                     # Normalize open minimized Explorer windows to uniform size
 python $cli disable / enable                      # Pause or resume auto-reveal
 python $cli open "C:\path\to\file_or_folder"      # Reveal & select manually
 python $cli open-last                             # Re-open last output folder

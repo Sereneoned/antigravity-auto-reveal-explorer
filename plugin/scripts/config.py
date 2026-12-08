@@ -17,6 +17,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "mode": "on_turn_end",
     # "background_minimized" | "background_behind" | "foreground"
     "window_mode": "background_minimized",
+    # "per_folder" | "single_window"
+    "window_reuse_policy": "per_folder",
+    "window_size": {
+        # "uniform_auto" | "fixed" | "system"
+        "mode": "uniform_auto",
+        "width": 1680,
+        "height": 1040,
+        "width_ratio": 0.66,
+        "height_ratio": 0.68,
+    },
     "select_files": True,
     "debounce_seconds": 3.0,
     "scope": {
@@ -59,6 +69,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_folders_per_turn": 2,
         # "smart_collapse" | "latest_only" | "open_all"
         "strategy": "smart_collapse",
+        "collapse_same_project_subfolders": True,
         "max_selected_items_per_folder": 25,
         "reuse_explorer_window": True,
     },
@@ -67,6 +78,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
 VALID_MODES = ("on_turn_end", "immediate", "manual")
 VALID_WINDOW_MODES = ("background_minimized", "background_behind", "foreground")
+VALID_REUSE_POLICIES = ("per_folder", "single_window")
+VALID_WINDOW_SIZE_MODES = ("uniform_auto", "fixed", "system")
 VALID_STRATEGIES = ("smart_collapse", "latest_only", "open_all")
 
 
@@ -138,6 +151,11 @@ def load_config(data_dir: Path | None = None, ensure_exists: bool = True) -> dic
         merged["mode"] = DEFAULT_CONFIG["mode"]
     if merged.get("window_mode") not in VALID_WINDOW_MODES:
         merged["window_mode"] = DEFAULT_CONFIG["window_mode"]
+    if merged.get("window_reuse_policy") not in VALID_REUSE_POLICIES:
+        merged["window_reuse_policy"] = DEFAULT_CONFIG["window_reuse_policy"]
+    ws = merged.get("window_size") or {}
+    if ws.get("mode") not in VALID_WINDOW_SIZE_MODES:
+        ws["mode"] = DEFAULT_CONFIG["window_size"]["mode"]
     mf = merged.get("multi_folder") or {}
     if mf.get("strategy") not in VALID_STRATEGIES:
         mf["strategy"] = DEFAULT_CONFIG["multi_folder"]["strategy"]

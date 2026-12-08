@@ -30,6 +30,8 @@ Run the bundled CLI script at:
 | Resume automatic opening | `python "$env:USERPROFILE\.gemini\config\plugins\auto-reveal-explorer\scripts\auto_reveal_cli.py" enable` |
 | Switch trigger mode (`on_turn_end` / `immediate` / `manual`) | `python "$env:USERPROFILE\.gemini\config\plugins\auto-reveal-explorer\scripts\auto_reveal_cli.py" mode <MODE>` |
 | Switch window mode (`background_minimized` / `background_behind` / `foreground`) | `python "$env:USERPROFILE\.gemini\config\plugins\auto-reveal-explorer\scripts\auto_reveal_cli.py" window-mode <WINDOW_MODE>` |
+| Switch reuse policy (`per_folder` / `single_window`) | `python "$env:USERPROFILE\.gemini\config\plugins\auto-reveal-explorer\scripts\auto_reveal_cli.py" reuse-policy <POLICY>` |
+| Repair Explorer default saved window size | `python "$env:USERPROFILE\.gemini\config\plugins\auto-reveal-explorer\scripts\auto_reveal_cli.py" repair-explorer-size` |
 | Include/exclude Antigravity artifacts | `python "$env:USERPROFILE\.gemini\config\plugins\auto-reveal-explorer\scripts\auto_reveal_cli.py" set scope.include_artifacts true` |
 | Include/exclude `edit_file` changes | `python "$env:USERPROFILE\.gemini\config\plugins\auto-reveal-explorer\scripts\auto_reveal_cli.py" set scope.include_edit_file false` |
 | Change max folders per turn / strategy | `python "$env:USERPROFILE\.gemini\config\plugins\auto-reveal-explorer\scripts\auto_reveal_cli.py" set multi_folder.max_folders_per_turn 1` |

@@ -70,6 +70,26 @@ class TestGrouping(unittest.TestCase):
         selected_names = {os.path.basename(p) for p in targets[0].items}
         self.assertEqual(selected_names, {"src", "tests", "docs", "README.md"})
 
+    def test_sibling_subfolders_same_project_collapse_even_when_two(self) -> None:
+        f1 = self._touch("task_x/src/model.py")
+        f2 = self._touch("task_x/scripts/run.py")
+        records = [
+            OutputRecord(path=f1, source="tool_write", recorded_at=100.0, mtime=100.0),
+            OutputRecord(path=f2, source="tool_write", recorded_at=101.0, mtime=101.0),
+        ]
+        cfg = copy.deepcopy(DEFAULT_CONFIG)
+        cfg["multi_folder"]["max_folders_per_turn"] = 2
+        cfg["multi_folder"]["collapse_same_project_subfolders"] = True
+
+        targets = plan_reveal_targets(records, cfg, workspace_paths=[str(self.root / "task_x")])
+        self.assertEqual(len(targets), 1)
+        self.assertTrue(targets[0].collapsed)
+        self.assertEqual(
+            os.path.normcase(targets[0].folder),
+            os.path.normcase(str(self.root / "task_x")),
+        )
+        self.assertEqual({os.path.basename(p) for p in targets[0].items}, {"src", "scripts"})
+
     def test_latest_only_strategy(self) -> None:
         f1 = self._touch("dir_a/a.py")
         f2 = self._touch("dir_b/b.py")

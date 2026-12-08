@@ -20,10 +20,11 @@
    - **解法**：默认 **`on_turn_end` 回合结束汇总模式**，挂载 `PreInvocation` → `PostToolUse` → `Stop` 三大生命周期钩子，整轮写入聚合为一次揭示；跨多个子目录时通过 **`smart_collapse` 智能收敛算法**自动上收至共同项目根（同时严格防止收敛到 `C:\`、家目录或 `scratch` 根目录）。
 3. **痛点 3：Python/脚本通过 `run_command` 生成的交付物根本不走 `write_file`**  
    - **解法**：内置 **`transcript_scan.py` 当前回合尾部扫描器**——仅在检测到本轮发生过写/命令活动时，扫描当前回合回复中的 `file:///` 与 Windows 路径，并用文件 `mtime >= turn_started_at` 精确过滤掉只读引用过的旧文件，把脚本产出的 `.docx` / `.pdf` / `.png` / `.zip` 一网打尽。
-4. **痛点 4：前台弹窗抢焦点，打断正在看文档/写代码的思路（v1.1.0 核心升级）**  
-   - **解法**：默认启用 **`window_mode: "background_minimized"` 后台静默模式**：
+4. **痛点 4：前台弹窗抢焦点 + Win11 忽略最小化标志导致先弹再缩、窗口大小不一（v1.2.0 彻底解决）**  
+   - **解法**：默认启用 **`window_mode: "background_minimized"` 零闪烁后台静默模式 + 统一窗口尺寸**：
      - 若目标文件夹已在资源管理器中打开：直接通过 Windows 内置 **`Shell.Application` COM**（`Document.SelectItem`）在后台原位静默刷新多选高亮，**零窗口闪烁、零层级变动**；
-     - 若尚未打开：通过 **`ShellExecuteW(..., SW_SHOWMINNOACTIVE)`** 以最小化非激活方式停靠任务栏，配合 **10ms 级 Win32 `_SilentExplorerGuard` 后台守卫线程**对抗 Windows 11 多标签资源管理器自动弹出抢焦点的怪癖，随后在后台静默多选高亮全部新文件——想拿文件时点一下任务栏图标，已经全部帮你选中就绪！
+     - 若尚未打开：在调用 `ShellExecuteW` 前先挂载内核级 Win32 **`SetWinEventHook`（`EVENT_OBJECT_CREATE` + `EVENT_OBJECT_SHOW` + `EVENT_SYSTEM_FOREGROUND`）**，在 Windows 11 新建 `CabinetWClass` **尚未绘制到桌面之前**立即施加 `WS_EX_LAYERED (alpha=0)` 全透明隐身 + 关闭 DWM 缩放动画；等 WinUI 3 完整初始化后再按 PerMonitorV2 原生分辨率用 **`SetWindowPlacement`** 写入完全一致的居中窗口尺寸并最小化到任务栏，待确认 `IsIconic` 后再恢复不透明度，彻底杜绝“先弹到桌面再缩下去”和“窗口忽大忽小”；
+     - 还支持 **`window_reuse_policy: "single_window"`**：全局只维护 1 个最小化资源管理器窗口，用 `Navigate2` 静默原地切换目录，零新窗口、零任务栏堆积。
 
 ---
 
@@ -74,6 +75,10 @@ python $cli mode manual                           # 仅记录历史，不自动�
 python $cli window-mode background_minimized      # 后台静默最小化到任务栏（默认）
 python $cli window-mode background_behind         # 在当前窗口后方打开，不抢焦点
 python $cli window-mode foreground                # 前台弹出资源管理器窗口
+python $cli reuse-policy single_window            # 全局复用 1 个最小化窗口（Navigate2 静默切目录）
+python $cli reuse-policy per_folder               # 按文件夹分别保留窗口（默认，统一尺寸）
+python $cli repair-explorer-size                  # 修复 Windows 默认资源管理器保存的异常窗口尺寸
+python $cli normalize-windows                     # 一键将当前已打开的最小化资源管理器窗口统一为标准尺寸
 python $cli disable                               # 暂停自动打开
 python $cli enable                                # 恢复自动打开
 python $cli open "C:\path\to\file_or_folder"      # 手动在资源管理器中打开并定位
@@ -99,7 +104,7 @@ plugin/
     ├── transcript_scan.py             # 当前回合 transcript 尾部扫描（捕获脚本生成交付物）
     ├── path_filter.py                 # file:// 解析、brain/scratch 区分与过滤规则
     ├── grouping.py                    # 同目录合并、交付物优先级与多目录智能收敛
-    ├── explorer_win.py                # Shell.Application COM + SW_SHOWMINNOACTIVE + 10ms 守卫 + SHOpenFolderAndSelectItems
+    ├── explorer_win.py                # SetWinEventHook 零闪烁隐身创建 + PerMonitorV2 统一尺寸 SetWindowPlacement + Shell.Application COM + SHOpenFolderAndSelectItems
     ├── state_store.py                 # 按会话隔离的原子状态存储、冷却与历史日志
     ├── config.py                      # 配置加载/深度合并/原子保存
     └── auto_reveal_cli.py             # 命令行控制工具

@@ -34,13 +34,25 @@ class TestHookHandler(unittest.TestCase):
         self.data_dir = self.sandbox / "plugin_data"
         self.project_dir = self.sandbox / "demo_workspace"
         self.project_dir.mkdir(parents=True, exist_ok=True)
-        self.dispatched: list[tuple[list[dict], bool, bool, str]] = []
+        self.dispatched: list[tuple[list[dict], bool, bool, str, str, dict]] = []
 
     def tearDown(self) -> None:
         shutil.rmtree(self.sandbox, ignore_errors=True)
 
-    def _dispatcher(self, groups, select_files, reuse_window, window_mode, debug_log_path) -> bool:
-        self.dispatched.append((groups, select_files, reuse_window, window_mode))
+    def _dispatcher(
+        self,
+        groups,
+        select_files,
+        reuse_window,
+        window_mode,
+        window_reuse_policy,
+        window_size_cfg,
+        data_dir,
+        debug_log_path,
+    ) -> bool:
+        self.dispatched.append(
+            (groups, select_files, reuse_window, window_mode, window_reuse_policy, window_size_cfg)
+        )
         return True
 
     def test_on_turn_end_batches_multiple_writes_into_single_reveal(self) -> None:
@@ -93,10 +105,12 @@ class TestHookHandler(unittest.TestCase):
             now_fn=lambda: t + 10.0,
         )
         self.assertEqual(len(self.dispatched), 1)
-        groups, select_files, reuse, window_mode = self.dispatched[0]
+        groups, select_files, reuse, window_mode, reuse_policy, window_size_cfg = self.dispatched[0]
         self.assertTrue(select_files)
         self.assertTrue(reuse)
         self.assertEqual(window_mode, "background_minimized")
+        self.assertEqual(reuse_policy, "per_folder")
+        self.assertEqual(window_size_cfg.get("mode"), "uniform_auto")
         self.assertEqual(len(groups), 1)
         self.assertEqual(len(groups[0]["items"]), 2)
 
