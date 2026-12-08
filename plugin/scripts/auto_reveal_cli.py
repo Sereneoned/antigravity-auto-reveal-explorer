@@ -196,7 +196,7 @@ def cmd_open(args: argparse.Namespace) -> int:
     cfg = load_config(data_dir=data_dir, ensure_exists=True)
     reuse = bool((cfg.get("multi_folder") or {}).get("reuse_explorer_window", True))
     wmode = args.window_mode or str(cfg.get("window_mode", "background_minimized"))
-    rpol = str(cfg.get("window_reuse_policy", "per_folder"))
+    rpol = str(cfg.get("window_reuse_policy", "single_window"))
     wsize = cfg.get("window_size") or {}
 
     if os.path.isdir(norm):
@@ -246,7 +246,7 @@ def cmd_open_last(args: argparse.Namespace) -> int:
 
     reuse = bool((cfg.get("multi_folder") or {}).get("reuse_explorer_window", True))
     wmode = args.window_mode or str(cfg.get("window_mode", "background_minimized"))
-    rpol = str(cfg.get("window_reuse_policy", "per_folder"))
+    rpol = str(cfg.get("window_reuse_policy", "single_window"))
     wsize = cfg.get("window_size") or {}
     results = reveal_batch(
         chosen,

@@ -109,7 +109,7 @@ class TestHookHandler(unittest.TestCase):
         self.assertTrue(select_files)
         self.assertTrue(reuse)
         self.assertEqual(window_mode, "background_minimized")
-        self.assertEqual(reuse_policy, "per_folder")
+        self.assertEqual(reuse_policy, "single_window")
         self.assertEqual(window_size_cfg.get("mode"), "uniform_auto")
         self.assertEqual(len(groups), 1)
         self.assertEqual(len(groups[0]["items"]), 2)

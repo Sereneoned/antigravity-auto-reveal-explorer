@@ -17,8 +17,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "mode": "on_turn_end",
     # "background_minimized" | "background_behind" | "foreground"
     "window_mode": "background_minimized",
-    # "per_folder" | "single_window"
-    "window_reuse_policy": "per_folder",
+    # "single_window" | "per_folder"
+    "window_reuse_policy": "single_window",
     "window_size": {
         # "uniform_auto" | "fixed" | "system"
         "mode": "uniform_auto",

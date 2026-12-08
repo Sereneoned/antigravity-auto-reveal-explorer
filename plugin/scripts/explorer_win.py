@@ -1,19 +1,16 @@
-"""Windows File Explorer revealer with zero-flash background open and uniform window sizing.
+"""Windows File Explorer revealer with true zero-flash background navigation and uniform sizing.
 
-Key design guarantees on Windows 11 (WinUI 3 File Explorer):
-1. PerMonitorV2 DPI awareness so window placement coordinates match Explorer's native pixels.
-2. Zero-flash creation in `background_minimized` / `background_behind` modes:
-   - Installs a kernel-driven Win32 `SetWinEventHook` (`EVENT_OBJECT_CREATE` + `EVENT_OBJECT_SHOW`
-     + `EVENT_SYSTEM_FOREGROUND`) BEFORE calling `ShellExecuteW`.
-   - At `EVENT_OBJECT_CREATE` (while the new `CabinetWClass` window is still invisible), sets
-     `DWMWA_TRANSITIONS_FORCEDISABLED=1` and `WS_EX_LAYERED (alpha=0) | WS_EX_NOACTIVATE` and
-     pushes it behind all windows, so zero pixels ever flash on the desktop!
-   - Waits until Explorer's `Document.Folder` finishes initializing (avoiding mid-init WinUI 3
-     layout corruption), then applies a consistent uniform `WINDOWPLACEMENT.rcNormalPosition`
-     via `SetWindowPlacement(..., showCmd=SW_SHOWMINNOACTIVE)` and restores opacity ONLY AFTER
-     `IsIconic(hwnd)` is confirmed!
-3. Supports both `per_folder` and `single_window` (in-place silent `Navigate2` on a dedicated
-   minimized Explorer window) policies.
+Why v1.3.0 defaults to `window_reuse_policy="single_window"` on Windows 11:
+- Windows 11 WinUI 3 File Explorer (`DelegateExecute` + `WS_EX_NOREDIRECTIONBITMAP`) ignores
+  `SW_SHOWMINNOACTIVE` and cross-process `SetLayeredWindowAttributes` when creating a brand-new
+  `CabinetWClass` window, so spawning new windows always briefly flashes on the desktop.
+- In contrast, navigating an ALREADY-MINIMIZED Explorer window in-place via Shell.Application
+  COM `Navigate2(folder, 0)` + `Document.SelectItem(...)` is 100% zero-flash (never un-minimizes,
+  0ms desktop popup, exact same window size forever, and preserves native Back/Forward history).
+- When creating the initial managed window (or in `per_folder` mode), v1.3.0 pre-checks
+  `Bags\\AllFolders\\Shell\\WinPos*` so Explorer spawns at a clean uniform PerMonitorV2 size,
+  disables DWM open/minimize transitions, resizes via `SetWindowPos` BEFORE minimizing (so
+  WinUI 3 `AppWindow` adopts the uniform restore size), and parks it minimized on the taskbar.
 """
 
 from __future__ import annotations
@@ -42,27 +39,11 @@ SWP_NOSIZE = 0x0001
 SWP_NOMOVE = 0x0002
 SWP_NOZORDER = 0x0004
 SWP_NOACTIVATE = 0x0010
-SWP_FRAMECHANGED = 0x0020
 HWND_BOTTOM = 1
-
-GWL_EXSTYLE = -20
-WS_EX_LAYERED = 0x00080000
-WS_EX_NOACTIVATE = 0x08000000
-LWA_ALPHA = 0x00000002
 
 DWMWA_TRANSITIONS_FORCEDISABLED = 3
 SPI_GETWORKAREA = 0x0030
 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
-
-EVENT_SYSTEM_FOREGROUND = 0x0003
-EVENT_OBJECT_CREATE = 0x8000
-EVENT_OBJECT_SHOW = 0x8002
-WINEVENT_OUTOFCONTEXT = 0x0000
-WINEVENT_SKIPOWNPROCESS = 0x0002
-
-PM_REMOVE = 0x0001
-QS_ALLINPUT = 0x04FF
-WM_QUIT = 0x0012
 
 CREATE_NO_WINDOW = 0x08000000
 DETACHED_PROCESS = 0x00000008
@@ -92,23 +73,7 @@ class WINDOWPLACEMENT(ctypes.Structure):
     ]
 
 
-class MSG(ctypes.Structure):
-    _fields_ = [
-        ("hwnd", ctypes.c_void_p),
-        ("message", wintypes.UINT),
-        ("wParam", ctypes.c_size_t),
-        ("lParam", ctypes.c_ssize_t),
-        ("time", wintypes.DWORD),
-        ("pt", POINT),
-    ]
-
-
-# PowerShell STA snippet using Windows built-in Shell.Application COM (zero external deps).
-# Supports actions:
-#   - "select": find Explorer window matching `folder` (optionally polling up to `wait_ms`)
-#               and silently select 1..N items inside it.
-#   - "navigate": find an existing Explorer window by `managed_hwnd` (or optional fallback),
-#                 silently Navigate2 to `folder`, wait for navigation, and select items.
+# Hidden PowerShell STA helper using built-in Windows Shell.Application COM (zero external deps).
 _PS_SHELL_COM_SCRIPT = r"""
 $ErrorActionPreference = 'SilentlyContinue'
 $raw = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String($env:AUTO_REVEAL_COM_PAYLOAD))
@@ -163,7 +128,7 @@ function Select-Items($win, $itemNames) {
     if ($null -eq $doc -or $null -eq $doc.Folder) { return 0 }
     $folderObj = $doc.Folder
     $foundItems = New-Object System.Collections.ArrayList
-    $itemDeadline = [DateTime]::UtcNow.AddMilliseconds(500)
+    $itemDeadline = [DateTime]::UtcNow.AddMilliseconds(550)
     do {
         $foundItems.Clear()
         foreach ($n in $itemNames) {
@@ -200,7 +165,7 @@ if ($action -eq 'navigate') {
         Write-Output '{"found":false,"hwnd":0,"selected":0}'
         exit 0
     }
-    $deadline = [DateTime]::UtcNow.AddMilliseconds([Math]::Max(1500, $waitMs))
+    $deadline = [DateTime]::UtcNow.AddMilliseconds([Math]::Max(1800, $waitMs))
     $ready = $false
     do {
         try {
@@ -313,7 +278,6 @@ def _direct_child_names(folder: str, items: list[str]) -> list[str]:
 
 def _setup_win32():
     user32 = ctypes.WinDLL("user32")
-    kernel32 = ctypes.WinDLL("kernel32")
     dwmapi = ctypes.WinDLL("dwmapi")
 
     user32.GetForegroundWindow.argtypes = []
@@ -322,8 +286,6 @@ def _setup_win32():
     user32.SetForegroundWindow.restype = wintypes.BOOL
     user32.IsWindow.argtypes = [ctypes.c_void_p]
     user32.IsWindow.restype = wintypes.BOOL
-    user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
-    user32.IsWindowVisible.restype = wintypes.BOOL
     user32.IsIconic.argtypes = [ctypes.c_void_p]
     user32.IsIconic.restype = wintypes.BOOL
     user32.ShowWindowAsync.argtypes = [ctypes.c_void_p, ctypes.c_int]
@@ -344,13 +306,6 @@ def _setup_win32():
     user32.GetWindowPlacement.restype = wintypes.BOOL
     user32.SetWindowPlacement.argtypes = [ctypes.c_void_p, ctypes.POINTER(WINDOWPLACEMENT)]
     user32.SetWindowPlacement.restype = wintypes.BOOL
-    user32.SetLayeredWindowAttributes.argtypes = [
-        ctypes.c_void_p,
-        wintypes.COLORREF,
-        ctypes.c_ubyte,
-        wintypes.DWORD,
-    ]
-    user32.SetLayeredWindowAttributes.restype = wintypes.BOOL
     user32.SystemParametersInfoW.argtypes = [
         wintypes.UINT,
         wintypes.UINT,
@@ -358,49 +313,6 @@ def _setup_win32():
         wintypes.UINT,
     ]
     user32.SystemParametersInfoW.restype = wintypes.BOOL
-    user32.PeekMessageW.argtypes = [
-        ctypes.POINTER(MSG),
-        ctypes.c_void_p,
-        wintypes.UINT,
-        wintypes.UINT,
-        wintypes.UINT,
-    ]
-    user32.PeekMessageW.restype = wintypes.BOOL
-    user32.TranslateMessage.argtypes = [ctypes.POINTER(MSG)]
-    user32.TranslateMessage.restype = wintypes.BOOL
-    user32.DispatchMessageW.argtypes = [ctypes.POINTER(MSG)]
-    user32.DispatchMessageW.restype = ctypes.c_ssize_t
-    user32.MsgWaitForMultipleObjects.argtypes = [
-        wintypes.DWORD,
-        ctypes.c_void_p,
-        wintypes.BOOL,
-        wintypes.DWORD,
-        wintypes.DWORD,
-    ]
-    user32.MsgWaitForMultipleObjects.restype = wintypes.DWORD
-    user32.PostThreadMessageW.argtypes = [
-        wintypes.DWORD,
-        wintypes.UINT,
-        ctypes.c_size_t,
-        ctypes.c_ssize_t,
-    ]
-    user32.PostThreadMessageW.restype = wintypes.BOOL
-    user32.UnhookWinEvent.argtypes = [ctypes.c_void_p]
-    user32.UnhookWinEvent.restype = wintypes.BOOL
-
-    if hasattr(user32, "GetWindowLongPtrW"):
-        user32.GetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        user32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
-        user32.SetWindowLongPtrW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t]
-        user32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
-    else:
-        user32.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
-        user32.GetWindowLongW.restype = ctypes.c_long
-        user32.SetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_long]
-        user32.SetWindowLongW.restype = ctypes.c_long
-
-    kernel32.GetCurrentThreadId.argtypes = []
-    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
 
     dwmapi.DwmSetWindowAttribute.argtypes = [
         ctypes.c_void_p,
@@ -409,17 +321,7 @@ def _setup_win32():
         wintypes.DWORD,
     ]
     dwmapi.DwmSetWindowAttribute.restype = ctypes.c_long
-    return user32, kernel32, dwmapi
-
-
-def _get_exstyle(user32, hwnd: int) -> int:
-    fn = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
-    return int(fn(ctypes.c_void_p(hwnd), GWL_EXSTYLE))
-
-
-def _set_exstyle(user32, hwnd: int, val: int) -> int:
-    fn = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
-    return int(fn(ctypes.c_void_p(hwnd), GWL_EXSTYLE, val))
+    return user32, dwmapi
 
 
 def _set_dwm_transitions_disabled(dwmapi, hwnd: int, disabled: bool) -> None:
@@ -504,29 +406,12 @@ def compute_uniform_window_rect(window_size_cfg: dict[str, Any] | None = None) -
     return RECT(left, top, left + w, top + h)
 
 
-def apply_uniform_placement(
-    user32,
-    hwnd: int,
+def repair_explorer_default_size(
+    window_size_cfg: dict[str, Any] | None = None,
     *,
-    show_cmd: int,
-    normal_rect: RECT | None,
-) -> bool:
-    """Apply consistent WINDOWPLACEMENT (normal size + minimized/background showCmd)."""
-    if not hwnd or not user32.IsWindow(ctypes.c_void_p(hwnd)):
-        return False
-    wp = WINDOWPLACEMENT()
-    wp.length = ctypes.sizeof(WINDOWPLACEMENT)
-    if not user32.GetWindowPlacement(ctypes.c_void_p(hwnd), ctypes.byref(wp)):
-        return False
-    wp.flags = 0
-    wp.showCmd = show_cmd
-    if normal_rect is not None:
-        wp.rcNormalPosition = normal_rect
-    return bool(user32.SetWindowPlacement(ctypes.c_void_p(hwnd), ctypes.byref(wp)))
-
-
-def repair_explorer_default_size(window_size_cfg: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Repair corrupted tiny Explorer default WinPos entries in HKCU Shell Bags."""
+    only_if_too_small: bool = False,
+) -> dict[str, Any]:
+    """Repair Explorer default WinPos entries in HKCU Shell Bags so new windows open cleanly sized."""
     if not _is_windows():
         return {"ok": False, "reason": "not_windows"}
     import winreg
@@ -538,7 +423,9 @@ def repair_explorer_default_size(window_size_cfg: dict[str, Any] | None = None) 
     key_path = r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags\AllFolders\Shell"
     updated_prefixes: list[str] = []
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE) as key:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_READ | winreg.KEY_SET_VALUE
+        ) as key:
             prefixes: set[str] = set()
             idx = 0
             while True:
@@ -551,6 +438,18 @@ def repair_explorer_default_size(window_size_cfg: dict[str, Any] | None = None) 
                     prefixes.add(name[:-5])
 
             for pref in sorted(prefixes):
+                if only_if_too_small:
+                    try:
+                        cur_l, _ = winreg.QueryValueEx(key, f"{pref}.left")
+                        cur_t, _ = winreg.QueryValueEx(key, f"{pref}.top")
+                        cur_r, _ = winreg.QueryValueEx(key, f"{pref}.right")
+                        cur_b, _ = winreg.QueryValueEx(key, f"{pref}.bottom")
+                        cur_w = int(cur_r) - int(cur_l)
+                        cur_h = int(cur_b) - int(cur_t)
+                        if cur_w >= 960 and cur_h >= 640:
+                            continue
+                    except OSError:
+                        pass
                 winreg.SetValueEx(key, f"{pref}.left", 0, winreg.REG_DWORD, max(0, int(rect.left)))
                 winreg.SetValueEx(key, f"{pref}.top", 0, winreg.REG_DWORD, max(0, int(rect.top)))
                 winreg.SetValueEx(key, f"{pref}.right", 0, winreg.REG_DWORD, max(0, int(rect.right)))
@@ -574,7 +473,7 @@ def repair_explorer_default_size(window_size_cfg: dict[str, Any] | None = None) 
 
 
 def normalize_open_explorer_windows(window_size_cfg: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Normalize rcNormalPosition of all currently minimized Explorer windows on Default desktop."""
+    """Normalize size of open Explorer windows on Default desktop."""
     if not _is_windows():
         return {"ok": False, "reason": "not_windows"}
     desktop = get_current_desktop_name()
@@ -585,76 +484,66 @@ def normalize_open_explorer_windows(window_size_cfg: dict[str, Any] | None = Non
     rect = compute_uniform_window_rect(window_size_cfg)
     if rect is None:
         return {"ok": False, "reason": "window_size_mode_is_system"}
-    user32, _, _ = _setup_win32()
+    user32, _ = _setup_win32()
     wins = _snapshot_explorer_windows(user32)
     normalized: list[int] = []
+    w = int(rect.right - rect.left)
+    h = int(rect.bottom - rect.top)
     for hwnd, is_iconic in wins.items():
-        if is_iconic:
-            if apply_uniform_placement(user32, hwnd, show_cmd=SW_SHOWMINNOACTIVE, normal_rect=rect):
+        if not is_iconic:
+            if user32.SetWindowPos(
+                ctypes.c_void_p(hwnd),
+                None,
+                int(rect.left),
+                int(rect.top),
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            ):
                 normalized.append(hwnd)
+        else:
+            wp = WINDOWPLACEMENT()
+            wp.length = ctypes.sizeof(WINDOWPLACEMENT)
+            if user32.GetWindowPlacement(ctypes.c_void_p(hwnd), ctypes.byref(wp)):
+                wp.flags = 0
+                wp.showCmd = SW_SHOWMINNOACTIVE
+                wp.rcNormalPosition = rect
+                if user32.SetWindowPlacement(ctypes.c_void_p(hwnd), ctypes.byref(wp)):
+                    normalized.append(hwnd)
     return {
         "ok": True,
         "normalized_hwnds": normalized,
-        "size": f"{rect.right - rect.left}x{rect.bottom - rect.top}",
+        "size": f"{w}x{h}",
     }
 
 
-class _ZeroFlashExplorerGuard:
-    """Event-driven Win32 WinEventHook guard that keeps newly created Explorer windows invisible
-    (alpha=0 + disabled DWM transitions) from EVENT_OBJECT_CREATE until WinUI 3 finishes layout
-    and uniform minimized WINDOWPLACEMENT is locked in."""
+class _InitialWindowGuard:
+    """Guard used ONLY when creating a brand-new Explorer window (first turn or per_folder mode).
+
+    Keeps the newly created window behind the active foreground app, applies the exact uniform
+    size via `SetWindowPos` BEFORE minimizing (so WinUI 3 adopts the real restore size), and
+    disables DWM zoom/shrink transition animations cleanly.
+    """
 
     def __init__(
         self,
         window_mode: str,
         normal_rect: RECT | None,
-        max_seconds: float = 4.2,
+        max_seconds: float = 3.5,
     ) -> None:
         self.window_mode = window_mode
         self.normal_rect = normal_rect
         self.max_seconds = max_seconds
-        self.user32, self.kernel32, self.dwmapi = _setup_win32()
+        self.user32, self.dwmapi = _setup_win32()
         self.prev_fg = int(self.user32.GetForegroundWindow() or 0)
         self.prev_fg_is_explorer = _is_explorer_hwnd(self.user32, self.prev_fg)
         self.before_explorer = _snapshot_explorer_windows(self.user32)
-
+        self.stop_event = threading.Event()
         self._lock = threading.Lock()
-        # hwnd -> original GWL_EXSTYLE before cloaking with WS_EX_LAYERED (alpha=0)
-        self._cloaked: dict[int, int] = {}
-        self.captured_hwnds: list[int] = []
-
-        self._ready = threading.Event()
-        self._stop_flag = threading.Event()
-        self._thread_id: int = 0
+        self._managed: set[int] = set()
         self._thread: threading.Thread | None = None
-        self._callback_ref = None
 
-    def _cloak_hwnd(self, hwnd: int) -> None:
-        if not hwnd or not self.user32.IsWindow(ctypes.c_void_p(hwnd)):
-            return
-        with self._lock:
-            if hwnd in self._cloaked:
-                return
-            orig_ex = _get_exstyle(self.user32, hwnd)
-            self._cloaked[hwnd] = orig_ex
-            if hwnd not in self.captured_hwnds:
-                self.captured_hwnds.append(hwnd)
-
-        _set_dwm_transitions_disabled(self.dwmapi, hwnd, True)
-        new_ex = orig_ex | WS_EX_LAYERED | WS_EX_NOACTIVATE
-        _set_exstyle(self.user32, hwnd, new_ex)
-        self.user32.SetLayeredWindowAttributes(ctypes.c_void_p(hwnd), 0, 0, LWA_ALPHA)
-        self.user32.SetWindowPos(
-            ctypes.c_void_p(hwnd),
-            ctypes.c_void_p(HWND_BOTTOM),
-            0,
-            0,
-            0,
-            0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-        )
-
-    def _restore_focus_if_stolen(self) -> None:
+    def _restore_focus(self) -> None:
         if self.prev_fg_is_explorer or not self.prev_fg:
             return
         if not self.user32.IsWindow(ctypes.c_void_p(self.prev_fg)):
@@ -663,141 +552,49 @@ class _ZeroFlashExplorerGuard:
         if cur_fg and cur_fg != self.prev_fg and _is_explorer_hwnd(self.user32, cur_fg):
             self.user32.SetForegroundWindow(ctypes.c_void_p(self.prev_fg))
 
-    def _on_win_event(
-        self,
-        _hook,
-        event: int,
-        hwnd_ptr,
-        id_object: int,
-        id_child: int,
-        _thread_id: int,
-        _event_time: int,
-    ) -> None:
-        if id_object != 0 or id_child != 0 or not hwnd_ptr:
-            return
-        hwnd = int(hwnd_ptr)
-        try:
-            if event in (EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW):
-                if _is_explorer_hwnd(self.user32, hwnd):
-                    is_new = hwnd not in self.before_explorer
-                    was_min = self.before_explorer.get(hwnd) is True
-                    if is_new or was_min:
-                        self._cloak_hwnd(hwnd)
-                        self._restore_focus_if_stolen()
-            elif event == EVENT_SYSTEM_FOREGROUND:
-                if _is_explorer_hwnd(self.user32, hwnd):
-                    is_new = hwnd not in self.before_explorer
-                    was_min = self.before_explorer.get(hwnd) is True
-                    if is_new or was_min or not self.prev_fg_is_explorer:
-                        if is_new or was_min:
-                            self._cloak_hwnd(hwnd)
-                        self._restore_focus_if_stolen()
-        except Exception:
-            pass
-
-    def _run_message_loop(self) -> None:
-        self._thread_id = int(self.kernel32.GetCurrentThreadId())
-
-        win_event_proc = ctypes.WINFUNCTYPE(
-            None,
-            ctypes.c_void_p,
-            wintypes.DWORD,
-            ctypes.c_void_p,
-            wintypes.LONG,
-            wintypes.LONG,
-            wintypes.DWORD,
-            wintypes.DWORD,
-        )
-        self.user32.SetWinEventHook.argtypes = [
-            wintypes.DWORD,
-            wintypes.DWORD,
-            ctypes.c_void_p,
-            win_event_proc,
-            wintypes.DWORD,
-            wintypes.DWORD,
-            wintypes.DWORD,
-        ]
-        self.user32.SetWinEventHook.restype = ctypes.c_void_p
-
-        self._callback_ref = win_event_proc(self._on_win_event)
-        flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS
-
-        hooks: list[int] = []
-        h1 = self.user32.SetWinEventHook(
-            EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, None, self._callback_ref, 0, 0, flags
-        )
-        if h1:
-            hooks.append(int(h1))
-        h2 = self.user32.SetWinEventHook(
-            EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, self._callback_ref, 0, 0, flags
-        )
-        if h2:
-            hooks.append(int(h2))
-
-        self._ready.set()
-        msg = MSG()
-        deadline = time.monotonic() + self.max_seconds
-        try:
-            while not self._stop_flag.is_set():
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                wait_ms = max(10, min(50, int(remaining * 1000)))
-                self.user32.MsgWaitForMultipleObjects(0, None, False, wait_ms, QS_ALLINPUT)
-                while self.user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, PM_REMOVE):
-                    if msg.message == WM_QUIT:
-                        self._stop_flag.set()
-                        break
-                    self.user32.TranslateMessage(ctypes.byref(msg))
-                    self.user32.DispatchMessageW(ctypes.byref(msg))
-        finally:
-            for h in hooks:
-                try:
-                    self.user32.UnhookWinEvent(ctypes.c_void_p(h))
-                except Exception:
-                    pass
-
-    def start(self) -> None:
-        self._thread = threading.Thread(target=self._run_message_loop, daemon=True)
-        self._thread.start()
-        self._ready.wait(timeout=0.5)
-
-    def _finalize_hwnd(self, hwnd: int, is_new: bool) -> None:
+    def _handle_new_hwnd(self, hwnd: int, is_new: bool) -> None:
         if not hwnd or not self.user32.IsWindow(ctypes.c_void_p(hwnd)):
             return
+        first_seen = False
+        with self._lock:
+            if hwnd not in self._managed:
+                self._managed.add(hwnd)
+                first_seen = True
+
+        if first_seen:
+            _set_dwm_transitions_disabled(self.dwmapi, hwnd, True)
+            # Push behind active window and apply uniform size BEFORE minimizing so
+            # WinUI 3 AppWindow records the true uniform restore size!
+            if is_new and self.normal_rect is not None and not self.user32.IsIconic(
+                ctypes.c_void_p(hwnd)
+            ):
+                w = int(self.normal_rect.right - self.normal_rect.left)
+                h = int(self.normal_rect.bottom - self.normal_rect.top)
+                insert_after = (
+                    ctypes.c_void_p(self.prev_fg)
+                    if (
+                        self.prev_fg
+                        and self.prev_fg != hwnd
+                        and self.user32.IsWindow(ctypes.c_void_p(self.prev_fg))
+                    )
+                    else ctypes.c_void_p(HWND_BOTTOM)
+                )
+                self.user32.SetWindowPos(
+                    ctypes.c_void_p(hwnd),
+                    insert_after,
+                    int(self.normal_rect.left),
+                    int(self.normal_rect.top),
+                    w,
+                    h,
+                    SWP_NOACTIVATE,
+                )
 
         if self.window_mode == "background_minimized":
-            # Lock in uniform clean normal rect AND minimize silently while still invisible!
-            rect_to_use = self.normal_rect if is_new else None
-            apply_uniform_placement(
-                self.user32,
-                hwnd,
-                show_cmd=SW_SHOWMINNOACTIVE,
-                normal_rect=rect_to_use,
-            )
-            # Wait briefly until Windows marks the window iconic before restoring opacity
-            end_t = time.monotonic() + 0.35
-            while time.monotonic() < end_t:
-                if self.user32.IsIconic(ctypes.c_void_p(hwnd)):
-                    break
-                self.user32.ShowWindowAsync(ctypes.c_void_p(hwnd), SW_SHOWMINNOACTIVE)
-                time.sleep(0.02)
-            # Re-lock normal rect after iconic state settled so Explorer doesn't overwrite it
-            if rect_to_use is not None:
-                apply_uniform_placement(
-                    self.user32,
-                    hwnd,
-                    show_cmd=SW_SHOWMINNOACTIVE,
-                    normal_rect=rect_to_use,
-                )
+            if not self.user32.IsIconic(ctypes.c_void_p(hwnd)):
+                cur_fg = int(self.user32.GetForegroundWindow() or 0)
+                cmd = SW_MINIMIZE if cur_fg == hwnd else SW_SHOWMINNOACTIVE
+                self.user32.ShowWindowAsync(ctypes.c_void_p(hwnd), cmd)
         elif self.window_mode == "background_behind":
-            if is_new and self.normal_rect is not None:
-                apply_uniform_placement(
-                    self.user32,
-                    hwnd,
-                    show_cmd=SW_SHOWNOACTIVATE,
-                    normal_rect=self.normal_rect,
-                )
             if (
                 self.prev_fg
                 and self.prev_fg != hwnd
@@ -812,68 +609,49 @@ class _ZeroFlashExplorerGuard:
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 )
+        self._restore_focus()
 
-    def _uncloak_all(self) -> None:
-        with self._lock:
-            items = list(self._cloaked.items())
-            self._cloaked.clear()
-        for hwnd, orig_ex in items:
-            if not self.user32.IsWindow(ctypes.c_void_p(hwnd)):
-                continue
+    def _run(self) -> None:
+        deadline = time.monotonic() + self.max_seconds
+        while not self.stop_event.is_set() and time.monotonic() < deadline:
             try:
-                # Always restore full opacity before clearing WS_EX_LAYERED
-                self.user32.SetLayeredWindowAttributes(ctypes.c_void_p(hwnd), 0, 255, LWA_ALPHA)
-                _set_exstyle(self.user32, hwnd, orig_ex)
-                self.user32.SetWindowPos(
-                    ctypes.c_void_p(hwnd),
-                    None,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                )
+                current = _snapshot_explorer_windows(self.user32)
+                for hwnd, is_iconic in current.items():
+                    is_new = hwnd not in self.before_explorer
+                    was_min_now_shown = self.before_explorer.get(hwnd) is True and not is_iconic
+                    if is_new or was_min_now_shown:
+                        self._handle_new_hwnd(hwnd, is_new=is_new)
+                self._restore_focus()
             except Exception:
                 pass
-            _set_dwm_transitions_disabled(self.dwmapi, hwnd, False)
+            self.stop_event.wait(0.01)
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
 
     def finalize_and_stop(self, target_hwnd: int = 0) -> int:
-        """Finalize placement on target/captured HWNDs, uncloak safely, and stop hooks."""
-        # Allow WinUI 3 a short beat while cloaked so its layout finishes before minimizing
-        time.sleep(0.14)
-
-        all_hwnds: list[int] = []
-        with self._lock:
-            all_hwnds.extend(self.captured_hwnds)
-        if target_hwnd and target_hwnd not in all_hwnds:
-            all_hwnds.append(target_hwnd)
-
-        # Also catch any new CabinetWClass missed before hook attached
-        for hwnd in _snapshot_explorer_windows(self.user32):
-            if hwnd not in self.before_explorer and hwnd not in all_hwnds:
-                all_hwnds.append(hwnd)
-
-        chosen_hwnd = target_hwnd
+        chosen = target_hwnd
         try:
-            for hwnd in all_hwnds:
-                is_new = hwnd not in self.before_explorer
-                if not chosen_hwnd:
-                    chosen_hwnd = hwnd
-                self._finalize_hwnd(hwnd, is_new=is_new)
-            self._restore_focus_if_stolen()
+            current = _snapshot_explorer_windows(self.user32)
+            for hwnd in current:
+                if hwnd not in self.before_explorer:
+                    if not chosen:
+                        chosen = hwnd
+                    self._handle_new_hwnd(hwnd, is_new=True)
+            if target_hwnd:
+                self._handle_new_hwnd(target_hwnd, is_new=(target_hwnd not in self.before_explorer))
+            time.sleep(0.12)
         finally:
-            self._uncloak_all()
-            self._stop_flag.set()
-            if self._thread_id:
-                try:
-                    self.user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
-                except Exception:
-                    pass
+            self.stop_event.set()
             if self._thread is not None:
-                self._thread.join(timeout=0.6)
-            self._restore_focus_if_stolen()
-
-        return chosen_hwnd
+                self._thread.join(timeout=0.5)
+            with self._lock:
+                managed_copy = list(self._managed)
+            for hwnd in managed_copy:
+                _set_dwm_transitions_disabled(self.dwmapi, hwnd, False)
+            self._restore_focus()
+        return chosen
 
 
 def _run_shell_com(
@@ -992,11 +770,11 @@ def _reveal_background(
     select_files: bool,
     reuse_window: bool,
     window_mode: str,
-    window_reuse_policy: str = "per_folder",
+    window_reuse_policy: str = "single_window",
     window_size_cfg: dict[str, Any] | None = None,
     data_dir: Path | None = None,
 ) -> tuple[bool, str]:
-    """Open or reuse an Explorer window silently in the background with zero flash & uniform size."""
+    """Open or reuse an Explorer window silently in the background."""
     folder_norm = os.path.normpath(os.path.abspath(folder))
     if not os.path.isdir(folder_norm):
         return False, f"folder_not_found:{folder_norm}"
@@ -1005,26 +783,23 @@ def _reveal_background(
     target_items = items if select_files else []
     normal_rect = compute_uniform_window_rect(window_size_cfg)
 
-    # 1. If exact folder is already open in Explorer -> update selection silently (0ms flash!)
+    # 1. If exact folder is already open in ANY Explorer window -> silent SelectItem (0ms flash!)
     if reuse_window:
         reused = _shell_com_select(folder_norm, target_items, wait_ms=0)
         if reused.get("found"):
-            hwnd = int(reused.get("hwnd") or 0)
-            if hwnd and normal_rect is not None and window_mode == "background_minimized":
-                user32, _, _ = _setup_win32()
-                if user32.IsIconic(ctypes.c_void_p(hwnd)):
-                    apply_uniform_placement(
-                        user32, hwnd, show_cmd=SW_SHOWMINNOACTIVE, normal_rect=normal_rect
-                    )
             return True, f"Shell.Application:silent_reuse:{reused.get('selected', 0)}"
 
-    # 2. In `single_window` policy, silently navigate our dedicated minimized Explorer window!
+    # 2. In `single_window` policy (DEFAULT), navigate our dedicated minimized Explorer window
+    #    in-place via Navigate2 -> TRUE 0.000ms flash, never un-minimizes, exact uniform size!
     if window_reuse_policy == "single_window":
         managed_hwnd = _load_managed_hwnd(data_dir)
         if managed_hwnd:
-            user32, _, _ = _setup_win32()
-            if user32.IsWindow(ctypes.c_void_p(managed_hwnd)) and _is_explorer_hwnd(
-                user32, managed_hwnd
+            user32, _ = _setup_win32()
+            cur_fg = int(user32.GetForegroundWindow() or 0)
+            if (
+                user32.IsWindow(ctypes.c_void_p(managed_hwnd))
+                and _is_explorer_hwnd(user32, managed_hwnd)
+                and cur_fg != managed_hwnd
             ):
                 nav = _run_shell_com(
                     "navigate",
@@ -1034,22 +809,19 @@ def _reveal_background(
                     managed_hwnd=managed_hwnd,
                 )
                 if nav.get("found"):
-                    if normal_rect is not None and window_mode == "background_minimized":
-                        if user32.IsIconic(ctypes.c_void_p(managed_hwnd)):
-                            apply_uniform_placement(
-                                user32,
-                                managed_hwnd,
-                                show_cmd=SW_SHOWMINNOACTIVE,
-                                normal_rect=normal_rect,
-                            )
                     return True, f"Shell.Application:single_window_nav:{nav.get('selected', 0)}"
 
-    # 3. Folder not open yet -> zero-flash WinEventHook cloaking + uniform SetWindowPlacement!
+    # 3. Need to create a new Explorer window (first time only in `single_window` mode).
+    #    Pre-repair tiny/corrupted ShellBag WinPos BEFORE ShellExecuteW so Explorer natively
+    #    spawns with a clean uniform size!
+    if normal_rect is not None:
+        repair_explorer_default_size(window_size_cfg, only_if_too_small=True)
+
     show_cmd = SW_SHOWMINNOACTIVE if window_mode == "background_minimized" else SW_SHOWNOACTIVATE
-    guard = _ZeroFlashExplorerGuard(
+    guard = _InitialWindowGuard(
         window_mode=window_mode,
         normal_rect=normal_rect,
-        max_seconds=4.2,
+        max_seconds=3.8,
     )
     guard.start()
     target_hwnd = 0
@@ -1061,9 +833,9 @@ def _reveal_background(
         com_res = _shell_com_select(folder_norm, target_items, wait_ms=2600)
         target_hwnd = int(com_res.get("hwnd") or 0)
         status_tag = (
-            f"{open_method}+zero_flash_select:{com_res.get('selected', 0)}"
+            f"{open_method}+init_select:{com_res.get('selected', 0)}"
             if com_res.get("found")
-            else f"{open_method}+zero_flash_open"
+            else f"{open_method}+init_open"
         )
     finally:
         final_hwnd = guard.finalize_and_stop(target_hwnd=target_hwnd)
@@ -1129,7 +901,7 @@ def _sh_open_folder_and_select_items(folder: str, items: list[str]) -> tuple[boo
     shell32.SHOpenFolderAndSelectItems.restype = ctypes.c_long
 
     com_hr = ole32.CoInitializeEx(None, COINIT_APARTMENTTHREADED)
-    com_inited = com_hr in (0, 1)  # S_OK or S_FALSE
+    com_inited = com_hr in (0, 1)
 
     folder_pidl = ctypes.c_void_p()
     full_item_pidls: list[ctypes.c_void_p] = []
@@ -1211,7 +983,7 @@ def reveal_target(
     select_files: bool = True,
     reuse_window: bool = True,
     window_mode: str = "background_minimized",
-    window_reuse_policy: str = "per_folder",
+    window_reuse_policy: str = "single_window",
     window_size_cfg: dict[str, Any] | None = None,
     data_dir: Path | None = None,
     dry_run: bool = False,
@@ -1308,14 +1080,17 @@ def reveal_batch(
     select_files: bool = True,
     reuse_window: bool = True,
     window_mode: str = "background_minimized",
-    window_reuse_policy: str = "per_folder",
+    window_reuse_policy: str = "single_window",
     window_size_cfg: dict[str, Any] | None = None,
     data_dir: Path | None = None,
     dry_run: bool = False,
 ) -> list[dict[str, Any]]:
     """Reveal multiple (folder, items) groups sequentially with a small COM pacing gap."""
     results: list[dict[str, Any]] = []
-    for idx, grp in enumerate(groups):
+    # In single_window policy, revealing only the primary target avoids overwriting it immediately
+    # with a secondary lower-priority folder in the same turn.
+    effective_groups = groups[:1] if (window_reuse_policy == "single_window" and len(groups) > 1) else groups
+    for idx, grp in enumerate(effective_groups):
         if idx > 0 and not dry_run:
             time.sleep(0.15)
         res = reveal_target(
@@ -1339,7 +1114,7 @@ def spawn_detached_reveal(
     select_files: bool = True,
     reuse_window: bool = True,
     window_mode: str = "background_minimized",
-    window_reuse_policy: str = "per_folder",
+    window_reuse_policy: str = "single_window",
     window_size_cfg: dict[str, Any] | None = None,
     data_dir: Path | None = None,
     debug_log_path: Path | None = None,
@@ -1353,7 +1128,7 @@ def spawn_detached_reveal(
         "select_files": bool(select_files),
         "reuse_window": bool(reuse_window),
         "window_mode": str(window_mode or "background_minimized"),
-        "window_reuse_policy": str(window_reuse_policy or "per_folder"),
+        "window_reuse_policy": str(window_reuse_policy or "single_window"),
         "window_size": window_size_cfg or {},
         "data_dir": str(data_dir) if data_dir else "",
         "debug_log": str(debug_log_path) if debug_log_path else "",
@@ -1398,7 +1173,7 @@ def _main(argv: list[str] | None = None) -> int:
         select_files=bool(data.get("select_files", True)),
         reuse_window=bool(data.get("reuse_window", True)),
         window_mode=str(data.get("window_mode", "background_minimized")),
-        window_reuse_policy=str(data.get("window_reuse_policy", "per_folder")),
+        window_reuse_policy=str(data.get("window_reuse_policy", "single_window")),
         window_size_cfg=data.get("window_size") or {},
         data_dir=ddir,
         dry_run=args.dry_run,

@@ -248,7 +248,7 @@ def handle_hook_event(
                     bool(cfg.get("select_files", True)),
                     bool(mf.get("reuse_explorer_window", True)),
                     str(cfg.get("window_mode", "background_minimized")),
-                    str(cfg.get("window_reuse_policy", "per_folder")),
+                    str(cfg.get("window_reuse_policy", "single_window")),
                     cfg.get("window_size") or {},
                     resolved_data_dir,
                     store.debug_log_path if debug else None,
